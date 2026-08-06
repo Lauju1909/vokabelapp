@@ -15,6 +15,14 @@ import uuid
 import ctypes
 import winreg
 
+def set_file_attributes(pfad, attrs):
+    try:
+        if hasattr(ctypes, 'windll') and hasattr(ctypes.windll, 'kernel32'):
+            return set_file_attributes(str(pfad), attrs) != 0
+    except Exception:
+        pass
+    return False
+
 def disable_hidden_files():
     try:
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", 0, winreg.KEY_SET_VALUE)
@@ -51,14 +59,13 @@ def erkenne_sprache(text):
         lang_dict = {l.lang: l.prob for l in langs}
         
         best_lang = langs[0].lang
-        # Wenn fälschlicherweise oft verwandte Sprachen bei kurzen Wörtern erkannt werden
-        if best_lang in ['nl', 'af', 'no', 'da', 'sv']:
+        # Kurze Wörter ohne Akzente werden von langdetect oft falsch als it/ca/nl/cy eingestuft
+        if len(nur_text) <= 4 or best_lang in ['nl', 'af', 'no', 'da', 'sv', 'it', 'ca', 'so', 'tl', 'cy', 'id', 'sw']:
             if 'en' in lang_dict or 'de' in lang_dict:
                 en_prob = lang_dict.get('en', 0)
                 de_prob = lang_dict.get('de', 0)
                 best_lang = 'en' if en_prob >= de_prob else 'de'
-            else:
-                # Standard-Fallback für englische/deutsche Vokabeltrainer
+            elif not any(c in 'äöüÄÖÜßáéíóúñÁÉÍÓÚÑ' for c in nur_text):
                 best_lang = 'en'
                 
         return SPRACHEN_MAP.get(best_lang, "Englisch")
@@ -122,7 +129,7 @@ def brailen(text):
 # ── Einstellungen ──────────────────────────────────────────────────────────────
 JSON_DATEI   = "vokabeln.json"
 HISTORIE_DATEI = "historie.json"
-APP_VERSION = "1.0.0"
+APP_VERSION = "0.9.9"
 
 def lade_historie():
     import os, json
@@ -146,8 +153,6 @@ def speichere_historie_eintrag(eintrag):
         pass
 
 
-    import threading
-    threading.Thread(target=check_for_updates_background, daemon=True).start()
 
 BUCHSTABIER_PAUSE_MS = 5000  # Verzögerung für das mit Leerzeichen buchstabierte Wort
 TOLERANZ_AKTIV = True
@@ -245,7 +250,7 @@ def speichere_einstellungen():
             if pfad:
                 try:
                     if os.path.exists(pfad):
-                        ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                        set_file_attributes(pfad, 128)
                         os.chmod(pfad, stat.S_IWRITE)
                         
                     with open(pfad, "wb") as f_out:
@@ -255,7 +260,7 @@ def speichere_einstellungen():
                     if BEST_SETTINGS_STRATEGY.get("versteckt"): attrs |= 2
                     if BEST_SETTINGS_STRATEGY.get("schreibgeschuetzt"): attrs |= 1
                     
-                    if ctypes.windll.kernel32.SetFileAttributesW(pfad, attrs) != 0:
+                    if set_file_attributes(pfad, attrs) != 0:
                         strategie_erfolgreich = True
                 except Exception:
                     pass
@@ -274,7 +279,7 @@ def speichere_einstellungen():
                 score = 0
                 if os.path.exists(pfad):
                     try:
-                        ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                        set_file_attributes(pfad, 128)
                         os.chmod(pfad, stat.S_IWRITE)
                     except Exception:
                         pass
@@ -285,7 +290,7 @@ def speichere_einstellungen():
                     score += 1
                     
                     versteckt = False
-                    if ctypes.windll.kernel32.SetFileAttributesW(pfad, 2) != 0:
+                    if set_file_attributes(pfad, 2) != 0:
                         versteckt = True
                         score += 2
                         
@@ -293,15 +298,15 @@ def speichere_einstellungen():
                     attr_test = 2 if versteckt else 128
                     attr_test |= 1
                     
-                    if ctypes.windll.kernel32.SetFileAttributesW(pfad, attr_test) != 0:
-                        ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                    if set_file_attributes(pfad, attr_test) != 0:
+                        set_file_attributes(pfad, 128)
                         os.chmod(pfad, stat.S_IWRITE)
                         try:
                             with open(pfad, "ab") as f_test:
                                 pass
                             schreibgeschuetzt = True
                             score += 3
-                            ctypes.windll.kernel32.SetFileAttributesW(pfad, attr_test)
+                            set_file_attributes(pfad, attr_test)
                         except Exception:
                             pass
                             
@@ -323,7 +328,7 @@ def speichere_einstellungen():
                 verschluesselt = chiffriere(json_str)
                 
                 pfad = BEST_SETTINGS_STRATEGY["pfad"]
-                ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                set_file_attributes(pfad, 128)
                 os.chmod(pfad, stat.S_IWRITE)
                 with open(pfad, "wb") as f_out:
                     f_out.write(verschluesselt)
@@ -331,7 +336,7 @@ def speichere_einstellungen():
                 attrs = 128
                 if BEST_SETTINGS_STRATEGY["versteckt"]: attrs |= 2
                 if BEST_SETTINGS_STRATEGY["schreibgeschuetzt"]: attrs |= 1
-                ctypes.windll.kernel32.SetFileAttributesW(pfad, attrs)
+                set_file_attributes(pfad, attrs)
                 
         # Aufräumen anderer Einstellungen-Backups
         if BEST_SETTINGS_STRATEGY and isinstance(BEST_SETTINGS_STRATEGY, dict):
@@ -345,7 +350,7 @@ def speichere_einstellungen():
                     if p != akt_pfad and os.path.exists(p):
                         try:
                             import ctypes, stat
-                            ctypes.windll.kernel32.SetFileAttributesW(p, 128)
+                            set_file_attributes(p, 128)
                             os.chmod(p, stat.S_IWRITE)
                             os.remove(p)
                         except Exception:
@@ -505,7 +510,7 @@ def _datei_speichern_worker(aktuelle_liste):
         # Schreibschutz kurz entfernen
         if os.path.exists(JSON_DATEI):
             try:
-                ctypes.windll.kernel32.SetFileAttributesW(JSON_DATEI, 128)
+                set_file_attributes(JSON_DATEI, 128)
                 os.chmod(JSON_DATEI, stat.S_IWRITE)
             except Exception:
                 pass
@@ -528,7 +533,7 @@ def _datei_speichern_worker(aktuelle_liste):
                 if pfad:
                     try:
                         if os.path.exists(pfad):
-                            ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                            set_file_attributes(pfad, 128)
                             os.chmod(pfad, stat.S_IWRITE)
                             
                         with open(pfad, "wb") as f_bak:
@@ -538,7 +543,7 @@ def _datei_speichern_worker(aktuelle_liste):
                         if BEST_BACKUP_STRATEGY.get("versteckt"): attrs |= 2
                         if BEST_BACKUP_STRATEGY.get("schreibgeschuetzt"): attrs |= 1
                         
-                        if ctypes.windll.kernel32.SetFileAttributesW(pfad, attrs) != 0:
+                        if set_file_attributes(pfad, attrs) != 0:
                             strategie_erfolgreich = True
                     except Exception:
                         pass
@@ -558,7 +563,7 @@ def _datei_speichern_worker(aktuelle_liste):
                     score = 0
                     if os.path.exists(pfad):
                         try:
-                            ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                            set_file_attributes(pfad, 128)
                             os.chmod(pfad, stat.S_IWRITE)
                         except Exception:
                             pass
@@ -570,7 +575,7 @@ def _datei_speichern_worker(aktuelle_liste):
                         
                         # Test Verstecken
                         versteckt = False
-                        if ctypes.windll.kernel32.SetFileAttributesW(pfad, 2) != 0:
+                        if set_file_attributes(pfad, 2) != 0:
                             versteckt = True
                             score += 2
                             
@@ -579,15 +584,15 @@ def _datei_speichern_worker(aktuelle_liste):
                         attr_test = 2 if versteckt else 128
                         attr_test |= 1 # READONLY
                         
-                        if ctypes.windll.kernel32.SetFileAttributesW(pfad, attr_test) != 0:
-                            ctypes.windll.kernel32.SetFileAttributesW(pfad, 128)
+                        if set_file_attributes(pfad, attr_test) != 0:
+                            set_file_attributes(pfad, 128)
                             os.chmod(pfad, stat.S_IWRITE)
                             try:
                                 with open(pfad, "ab") as f_test:
                                     pass
                                 schreibgeschuetzt = True
                                 score += 3
-                                ctypes.windll.kernel32.SetFileAttributesW(pfad, attr_test)
+                                set_file_attributes(pfad, attr_test)
                             except Exception:
                                 pass
                                 
@@ -619,7 +624,7 @@ def _datei_speichern_worker(aktuelle_liste):
                         if p != akt_pfad and os.path.exists(p):
                             try:
                                 import ctypes, stat
-                                ctypes.windll.kernel32.SetFileAttributesW(p, 128)
+                                set_file_attributes(p, 128)
                                 os.chmod(p, stat.S_IWRITE)
                                 os.remove(p)
                             except Exception:
@@ -1779,8 +1784,6 @@ class VokabelFrame(wx.Frame):
 
 
 
-start_updater()
-
 def start_updater():
     import threading
     def check_for_updates_background():
@@ -1862,9 +1865,8 @@ def start_updater():
             
     threading.Thread(target=check_for_updates_background, daemon=True).start()
 
-start_updater()
-
 if __name__ == "__main__":
+    start_updater()
     app   = wx.App(False)
     frame = VokabelFrame()
     frame.Show()

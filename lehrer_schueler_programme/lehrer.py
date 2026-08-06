@@ -3,6 +3,7 @@ import sys
 import os
 import json
 import crypto_helper
+import github_reporter
 
 # Parent-Ordner in sys.path einfügen, um main.py zu importieren
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -35,8 +36,15 @@ class LehrerFrame(wx.Frame):
         self.log.SetFont(font_log)
         sizer.Add(self.log, 1, wx.ALL | wx.EXPAND, 10)
         
+        btn_fehler = wx.Button(panel, label="Fehler melden")
+        btn_fehler.Bind(wx.EVT_BUTTON, self.on_fehler_melden)
+        sizer.Add(btn_fehler, 0, wx.ALL | wx.EXPAND, 10)
+        
         panel.SetSizer(sizer)
         self.Centre()
+        
+    def on_fehler_melden(self, event):
+        github_reporter.show_error_reporter(self, "Lehrer-App")
         
     def on_create_test(self, event):
         wildcard = "Unterstützte Formate (*.docx;*.xlsx;*.pdf;*.csv;*.txt)|*.docx;*.xlsx;*.pdf;*.csv;*.txt|Alle Dateien (*.*)|*.*"

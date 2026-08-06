@@ -6,6 +6,7 @@ import crypto_helper
 import random
 import time
 import threading
+import github_reporter
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 import main as vokabel_main
@@ -112,8 +113,15 @@ class SchuelerFrame(wx.Frame):
         btn_ok.Bind(wx.EVT_BUTTON, self.on_antwort)
         self.sizer.Add(btn_ok, 0, wx.ALL | wx.ALIGN_CENTER, 10)
         
+        btn_fehler = wx.Button(self.panel, label="Fehler melden")
+        btn_fehler.Bind(wx.EVT_BUTTON, self.on_fehler_melden)
+        self.sizer.Add(btn_fehler, 0, wx.ALL | wx.ALIGN_CENTER, 5)
+        
         self.panel.SetSizer(self.sizer)
         self.Centre()
+        
+    def on_fehler_melden(self, event):
+        github_reporter.show_error_reporter(self, "Schüler-App")
         
     def on_antwort_focus_set(self, event):
         self.antwort_hat_fokus = True
