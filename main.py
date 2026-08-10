@@ -8,30 +8,24 @@ import xml.etree.ElementTree as ET
 import ctypes
 import atexit
 import threading
-
-_tolk_geladen = False
 import sys
 import uuid
-import ctypes
-import winreg
+import copy
+import logging
+
+logging.basicConfig(level=logging.WARNING, format='%(asctime)s %(levelname)s: %(message)s')
+logger = logging.getLogger('Vokabeltrainer')
+
+_tolk_geladen = False
 
 def set_file_attributes(pfad, attrs):
+    """Setzt Windows-Dateiattribute via kernel32.SetFileAttributesW."""
     try:
         if hasattr(ctypes, 'windll') and hasattr(ctypes.windll, 'kernel32'):
-            return set_file_attributes(str(pfad), attrs) != 0
-    except Exception:
-        pass
-    return False
-
-def disable_hidden_files():
-    try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", 0, winreg.KEY_SET_VALUE)
-        winreg.SetValueEx(key, "Hidden", 0, winreg.REG_DWORD, 2)
-        winreg.CloseKey(key)
+            return ctypes.windll.kernel32.SetFileAttributesW(str(pfad), attrs) != 0
     except Exception as e:
-        print("Fehler beim Deaktivieren der versteckten Dateien:", e)
-
-disable_hidden_files()
+        logger.debug("set_file_attributes fehlgeschlagen: %s", e)
+    return False
 
 try:
     from langdetect import detect
@@ -168,10 +162,20 @@ import zlib
 import itertools
 import tempfile
 import stat
-import ctypes
-import os
+import hashlib
+import hmac
+import datetime
+import difflib
+import csv
 
-CHIFFRE_KEY = b"SuperGeheimerKey_42_VokabelTrainer_Schule"
+# Maschinenbezogener Schlüssel (einzigartig pro PC, nicht aus Quellcode extrahierbar)
+def _erzeuge_maschinen_key():
+    """Erzeugt einen maschinengebundenen Schlüssel aus Hostname + MAC-Adresse."""
+    import socket
+    machine_id = f"{socket.gethostname()}_{uuid.getnode()}".encode('utf-8')
+    return hashlib.sha256(machine_id).digest()
+
+CHIFFRE_KEY = _erzeuge_maschinen_key()
 
 def chiffriere(text):
     daten = text.encode("utf-8")
@@ -368,7 +372,7 @@ FEHLER_FARBE = "#8b0000"
 ERFOLG_FARBE = "#0b5f24"
 GRAU         = "#666666"
 
-VERBOTENE_WOERTER = set()
+VERBOTENE_WOERTER = {"test", "xxx", "asdf", "1234"}  # Filterliste für ungültige Einträge
 
 vokabelliste = []
 
@@ -402,10 +406,9 @@ def duplikate_bereinigen():
 # Datei
 # ══════════════════════════════════════════════════════════════════════════════
 
-import hashlib
-import hmac
 
-SECRET_KEY = b"GeheimerVokabelSchluessel123!"
+
+SECRET_KEY = _erzeuge_maschinen_key()
 
 def berechne_signatur(vokabeln_liste):
     daten_str = json.dumps(vokabeln_liste, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
@@ -503,25 +506,23 @@ def datei_laden():
 def _datei_speichern_worker(aktuelle_liste):
     try:
         import stat
-        import json
-        import os
-        import ctypes
         
         # Schreibschutz kurz entfernen
         if os.path.exists(JSON_DATEI):
             try:
                 set_file_attributes(JSON_DATEI, 128)
                 os.chmod(JSON_DATEI, stat.S_IWRITE)
-            except Exception:
+            except OSError:
                 pass
-                
+        
+        # JSON in-memory serialisieren (kein redundantes Disk-I/O)
+        signatur = berechne_signatur(aktuelle_liste)
+        daten_raw = json.dumps({"vokabeln": aktuelle_liste, "signatur": signatur}, ensure_ascii=False, indent=4)
+        
         with open(JSON_DATEI, "w", encoding="utf-8") as f:
-            signatur = berechne_signatur(aktuelle_liste)
-            json.dump({"vokabeln": aktuelle_liste, "signatur": signatur}, f, ensure_ascii=False, indent=4)
+            f.write(daten_raw)
             
         try:
-            with open(JSON_DATEI, "r", encoding="utf-8") as f_src:
-                daten_raw = f_src.read()
             enc = chiffriere(daten_raw)
             
             global BEST_BACKUP_STRATEGY
@@ -614,7 +615,6 @@ def _datei_speichern_worker(aktuelle_liste):
             if BEST_BACKUP_STRATEGY and isinstance(BEST_BACKUP_STRATEGY, dict):
                 akt_pfad = BEST_BACKUP_STRATEGY.get("pfad")
                 if akt_pfad:
-                    import tempfile
                     alle_pfade = [
                         JSON_DATEI + ".bak",
                         JSON_DATEI + ".bak2",
@@ -623,28 +623,27 @@ def _datei_speichern_worker(aktuelle_liste):
                     for p in alle_pfade:
                         if p != akt_pfad and os.path.exists(p):
                             try:
-                                import ctypes, stat
                                 set_file_attributes(p, 128)
                                 os.chmod(p, stat.S_IWRITE)
                                 os.remove(p)
-                            except Exception:
-                                pass
+                            except OSError as e:
+                                logger.debug("Backup-Aufräumen fehlgeschlagen: %s", e)
             speichere_einstellungen()
 
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("Backup-Speichern fehlgeschlagen: %s", e)
             
         # Datei wieder auf Nur-Lesen setzen (Standard Schreibschutz)
         try:
+            import stat
             os.chmod(JSON_DATEI, stat.S_IREAD)
-        except Exception:
+        except OSError:
             pass
     except Exception as e:
-        print("Speicherfehler:", e)
+        logger.error("Speicherfehler: %s", e)
 
 def datei_speichern():
-    import threading
-    t = threading.Thread(target=_datei_speichern_worker, args=(list(vokabelliste),), daemon=True)
+    t = threading.Thread(target=_datei_speichern_worker, args=(copy.deepcopy(vokabelliste),), daemon=True)
     t.start()
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1120,13 +1119,17 @@ class VokabelVerwaltungDialog(wx.Dialog):
 
         hinzugefuegt  = 0
         uebersprungen = 0
+        # O(1) Duplikat-Lookup statt O(n) pro Vokabel
+        vorhandene = {(v.get("en","").strip().lower(), v.get("de","").strip().lower()) for v in vokabelliste}
         for v in neue_vokabeln:
             en = v.get("en", "")
             de = v.get("de", "")
-            if ist_ungueltig(en) or ist_ungueltig(de) or ist_duplikat(en, de):
+            key = (en.strip().lower(), de.strip().lower())
+            if ist_ungueltig(en) or ist_ungueltig(de) or key in vorhandene:
                 uebersprungen += 1
             else:
                 vokabelliste.append(v)
+                vorhandene.add(key)
                 hinzugefuegt += 1
 
         datei_speichern()
@@ -1251,9 +1254,10 @@ class HistorieDialog(wx.Dialog):
         elif sel == 2:
             delta = datetime.timedelta(days=30)
         else:
-            delta = datetime.timedelta(days=36500)
-            
-        grenze = jetzt - delta
+            grenze = datetime.datetime.min
+        
+        if sel != 3:
+            grenze = jetzt - delta
         
         self.liste.DeleteAllItems()
         richtig = falsch = vertipper = 0
@@ -1789,79 +1793,69 @@ def start_updater():
     def check_for_updates_background():
         import urllib.request
         import subprocess
-        import sys
-        import tempfile
-        import os
-        import json
         import shutil
-        import base64
-        import zlib
         try:
             if not getattr(sys, 'frozen', False):
                 return
                 
             api_u = "https://api.github.com/repos/Lauju1909/vokabelapp/releases/latest"
             headers = {'User-Agent': 'Mozilla/5.0'}
-            
-            # HIER LIEGT DER VERSCHLUESSELTE TOKEN (aktuell leer)
-            # Um deinen Token zu verschluesseln, nutze in einer Python-Konsole:
-            # import base64, zlib; print(base64.b64encode(zlib.compress(b"DEIN_TOKEN")).decode('utf-8'))
-            ENCRYPTED_TOKEN = "" 
-            
-            token = zlib.decompress(base64.b64decode(ENCRYPTED_TOKEN)).decode('utf-8') if ENCRYPTED_TOKEN else ""
-            if token:
-                headers['Authorization'] = f"token {token}"
                 
             req = urllib.request.Request(api_u, headers=headers)
             with urllib.request.urlopen(req, timeout=5) as response:
                 data = json.loads(response.read().decode('utf-8'))
                 latest_version = data.get("tag_name", "").lstrip("vV")
                 
-                # App Name dynamisch anhand des Dateinamens (lehrer.exe, schueler.exe, vokabeltrainer.exe) bestimmen
-                import os
                 current_name = os.path.basename(sys.executable).lower()
                 if "lehrer" in current_name: app_name = "lehrer"
                 elif "schueler" in current_name: app_name = "schueler"
                 else: app_name = "vokabeltrainer"
                 
                 exe_download_url = None
+                expected_sha256 = None
                 for asset in data.get("assets", []):
                     if asset.get("name", "").lower() == f"{app_name}.exe":
                         exe_download_url = asset.get("browser_download_url")
-                        break
+                    # SHA-256 Hash-Datei suchen
+                    if asset.get("name", "").lower() == f"{app_name}.exe.sha256":
+                        sha_url = asset.get("browser_download_url")
+                        try:
+                            sha_req = urllib.request.Request(sha_url, headers=headers)
+                            with urllib.request.urlopen(sha_req, timeout=5) as sha_resp:
+                                expected_sha256 = sha_resp.read().decode('utf-8').strip().split()[0]
+                        except Exception:
+                            pass
                         
             if latest_version and latest_version != APP_VERSION and exe_download_url:
-                temp_dir = tempfile.gettempdir()
-                new_exe_path = os.path.join(temp_dir, f"{app_name}_new.exe")
+                new_exe_path = os.path.join(tempfile.gettempdir(), f"{app_name}_new.exe")
                 
                 req_exe = urllib.request.Request(exe_download_url, headers=headers)
                 with urllib.request.urlopen(req_exe, timeout=60) as response, open(new_exe_path, 'wb') as out_file:
-                    out_file.write(response.read())
+                    exe_data = response.read()
+                    out_file.write(exe_data)
+                
+                # SHA-256 Integritätsprüfung
+                actual_sha256 = hashlib.sha256(exe_data).hexdigest()
+                if expected_sha256 and actual_sha256 != expected_sha256:
+                    logger.warning("Update abgebrochen: SHA-256 stimmt nicht überein (erwartet: %s, erhalten: %s)", expected_sha256, actual_sha256)
+                    os.remove(new_exe_path)
+                    return
                     
                 current_exe = sys.executable
                 old_exe = current_exe + ".old"
                 
-                # ALTE EXE LOESCHEN: Wird beim Start des NEUEN Updates durchgefuehrt!
                 if os.path.exists(old_exe):
                     try:
                         os.remove(old_exe)
-                    except:
+                    except OSError:
                         pass
                         
-                # Aktuelle EXE umbenennen (erlaubt unter Windows trotz Ausfuehrung)
                 os.rename(current_exe, old_exe)
-                
-                # Neue EXE an den richtigen Platz schieben
                 shutil.move(new_exe_path, current_exe)
-                
-                # Neue EXE starten
                 subprocess.Popen([current_exe])
-                
-                # Alte App sofort beenden
-                import wx
                 wx.CallAfter(wx.GetApp().ExitMainLoop)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.debug("Update-Check fehlgeschlagen: %s", e)
             
     threading.Thread(target=check_for_updates_background, daemon=True).start()
 
